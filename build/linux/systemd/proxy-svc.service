@@ -1,0 +1,32 @@
+[Unit]
+Description=proxy-svc (Apple physical-machine proxy agent)
+Documentation=file:/opt/proxy-svc/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 程序是前台进程，由 systemd 负责后台化、崩溃拉起；收到 SIGTERM 会优雅退出。
+# -gf.gcfg.file 用绝对路径，避免 GoFrame 按文件名匹配合并到别的同名配置。
+WorkingDirectory=/opt/proxy-svc
+EnvironmentFile=-/etc/proxy-svc/.env
+ExecStart=/opt/proxy-svc/proxy-svc -gf.gcfg.file=/opt/proxy-svc/config/config.yaml
+
+# 优雅退出：程序捕获 SIGTERM 后 Shutdown（内部超时 10s），这里给足 30s。
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+Restart=on-failure
+RestartSec=5s
+
+# 日志走 stdout/stderr，由 journalctl 收集（当前 logger 只输出 stdout）。
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=proxy-svc
+
+# 基础加固：崩溃不产生 core、临时目录隔离、禁止提权。
+NoNewPrivileges=true
+PrivateTmp=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

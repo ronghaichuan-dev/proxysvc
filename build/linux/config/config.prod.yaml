@@ -1,0 +1,23 @@
+server:
+  env: "prod"
+
+logger:
+  level: "prod"
+  stdout: true
+  format: "console"
+
+apple:
+  agent:
+    # 必填：本机唯一公司 ID，按物理机所属公司修改。
+    companyId: "1"
+    port: ":8843"
+    # 绝对路径：put-key / put-storekit-key 与 service 进程须指向同一文件。
+    credentialFile: "/opt/proxy-svc/data/apple_credentials.json"
+    keyFile: "/opt/proxy-svc/data/apple_agent_keys.json"
+    hmac:
+      require: true
+    tls:
+      # 生产三项必填：服务端证书、服务端私钥、中心客户端 CA。
+      certFile: "/opt/proxy-svc/pki/server.crt"
+      keyFile: "/opt/proxy-svc/pki/server.key"
+      clientCAFile: "/opt/proxy-svc/pki/ca.crt"

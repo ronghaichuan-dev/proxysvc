@@ -1,0 +1,22 @@
+server:
+  env: "dev"
+
+logger:
+  level: "all"
+  stdout: true
+  format: "console"
+
+apple:
+  agent:
+    companyId: 1
+    port: ":8843"
+    # 包内相对路径：数据落在解压目录的 data/ 下，首次启动自动创建，明文存储便于本机测试。
+    credentialFile: "./data/apple_credentials.json"
+    keyFile: "./data/apple_agent_keys.json"
+    hmac:
+      require: false
+    tls:
+      # 明文调试模式：三项留空，不走 mTLS。
+      certFile: ""
+      keyFile: ""
+      clientCAFile: ""

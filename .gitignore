@@ -4,4 +4,5 @@
 
 # 本地编译出的二进制与证书签发目录（含私钥，禁止提交）
 /proxy-svc
-/proxy-svc-pki/
+/proxy-svc-pki/ca.key
+/.idea

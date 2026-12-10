@@ -2,11 +2,11 @@
   "targets": [
     {
       "name": "cn-prod-01",
-      "label": "生产机 1（34.220.98.141）",
+      "label": "Lightsail 生产机 1（34.220.98.141）",
       "host": "34.220.98.141",
-      "ssh_user": "deploy",
+      "ssh_user": "ec2-user",
       "ssh_port": 22,
-      "company_id": "",
+      "company_id": "1",
       "health_url": "https://127.0.0.1:8843/apple/health"
     }
   ]

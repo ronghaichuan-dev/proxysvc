@@ -1,0 +1,31 @@
+server:
+  env: "prod"
+
+logger:
+  level: "prod"
+  path: ""
+  stdout: true
+  file: "{Y-m-d}.log"
+  size: "100M"
+  backup: 10
+  compress: true
+  format: "console"
+  date: "Y-m-d H:i:s"
+
+apple:
+  agent:
+    # 必填：本机唯一公司 ID。配错时服务拒绝启动，绝不运行时猜测公司。
+    companyId: "1"
+    port: ":8843"
+    # APPLE_AGENT_CREDENTIAL_FILE 必须为绝对路径，put-storekit-key 与 proxy-svc 进程必须指向同一文件。
+    credentialFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/cmd/proxy-svc/data/apple_credentials.json"
+    # APPLE_AGENT_KEY_FILE 必须为绝对路径，put-key 与 proxy-svc 进程必须指向同一文件。
+    keyFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/cmd/proxy-svc/data/apple_agent_keys.json"
+    hmac:
+      require: true
+      # keyId/secret 不写 yaml：由 admin 公司管理页生成，通过 proxy-svc put-key 写入本机。
+    tls:
+      # 生产环境必须配置三项：服务端证书、服务端私钥、中心客户端 CA。
+      certFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/proxy-svc-pki/company-1/server.crt"
+      keyFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/proxy-svc-pki/company-1/server.key"
+      clientCAFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/proxy-svc-pki/ca.crt"

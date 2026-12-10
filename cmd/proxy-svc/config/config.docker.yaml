@@ -1,0 +1,20 @@
+server:
+  env: "docker"
+
+logger:
+  level: "prod"
+  stdout: true
+  format: "console"
+
+apple:
+  agent:
+    companyId: "${APPLE_AGENT_COMPANY_ID}"
+    port: ":8843"
+    credentialFile: "/app/data/apple_credentials.json"
+    keyFile: "/app/data/apple_agent_keys.json"
+    hmac:
+      require: true
+    tls:
+      certFile: "${APPLE_AGENT_TLS_CERT_FILE}"
+      keyFile: "${APPLE_AGENT_TLS_KEY_FILE}"
+      clientCAFile: "${APPLE_AGENT_TLS_CLIENT_CA_FILE}"

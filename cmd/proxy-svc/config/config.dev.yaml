@@ -1,0 +1,22 @@
+server:
+  env: "dev"
+
+logger:
+  level: "all"
+  stdout: true
+  format: "console"
+
+apple:
+  agent:
+    companyId: 1
+    port: ":8843"
+    # 绝对路径：put-storekit-key 与 proxy-svc 进程无论从哪个工作目录启动都读写同一份文件。
+    credentialFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/cmd/proxy-svc/data/apple_credentials.json"
+    # 绝对路径：put-key 与 proxy-svc 进程无论从哪个工作目录启动都读写同一份文件。
+    keyFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/cmd/proxy-svc/data/apple_agent_keys.json"
+    hmac:
+      require: false
+    tls:
+      certFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/proxy-svc-pki/company-1/server.crt"
+      keyFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/proxy-svc-pki/company-1/server.key"
+      clientCAFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/proxy-svc-pki/ca.crt"

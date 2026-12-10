@@ -1,0 +1,267 @@
+name: Deploy proxy-svc to physical machines
+
+# 手动选择一台或多台物理机部署 proxy-svc。
+# 机器清单在 deploy/targets.json；新增机器时需同时在本文件 inputs.target.options 里加入选项。
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "目标物理机（all = 清单内全部机器）"
+        type: choice
+        required: true
+        default: cn-prod-01
+        options:
+          - cn-prod-01
+          - all
+      ref:
+        description: "要部署的分支或 tag，留空使用触发时的分支"
+        type: string
+        required: false
+        default: ""
+      healthcheck:
+        description: "部署后执行本机健康检查，失败自动回滚上一版二进制"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proxy-svc-deploy-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: 解析部署目标
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: 校验清单并生成部署矩阵
+        id: resolve
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          jq -e '.targets | type == "array" and length > 0' deploy/targets.json >/dev/null
+
+          selected="$(jq -c --arg t "$TARGET" '[.targets[] | select($t == "all" or .name == $t)]' deploy/targets.json)"
+          count="$(printf '%s' "$selected" | jq 'length')"
+          if [[ "$count" -eq 0 ]]; then
+            echo "未找到目标 ${TARGET}；可选值见 deploy/targets.json 的 targets[].name 或 all" >&2
+            exit 1
+          fi
+
+          # 逐项校验，防止清单里的非法字符被带进 SSH 命令。
+          while IFS=$'\t' read -r name host user port cid health; do
+            [[ "$name" =~ ^[a-z0-9_-]+$ ]] || { echo "非法目标名：$name" >&2; exit 1; }
+            [[ "$host" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "非法主机地址：$host" >&2; exit 1; }
+            [[ -z "$user" || "$user" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "非法 SSH 用户名：$user" >&2; exit 1; }
+            [[ -z "$port" || "$port" == "0" || "$port" =~ ^[0-9]+$ ]] || { echo "非法 SSH 端口：$port" >&2; exit 1; }
+            [[ -z "$cid" || "$cid" =~ ^[0-9]+$ ]] || { echo "非法 company_id：$cid" >&2; exit 1; }
+            [[ -z "$health" || "$health" =~ ^https?://[A-Za-z0-9.:/_-]+$ ]] || { echo "非法 health_url：$health" >&2; exit 1; }
+          done < <(printf '%s' "$selected" | jq -r '.[] | [.name, .host, (.ssh_user // ""), ((.ssh_port // 0) | tostring), (.company_id // ""), (.health_url // "")] | @tsv')
+
+          matrix="$(printf '%s' "$selected" | jq -c '[
+            .[] | {
+              name: .name,
+              label: (.label // .name),
+              host: .host,
+              ssh_user: (.ssh_user // ""),
+              ssh_port: (.ssh_port // 0),
+              company_id: (.company_id // ""),
+              health_url: (.health_url // ""),
+              env_prefix: (.name | gsub("[^A-Za-z0-9]"; "_") | ascii_upcase)
+            }
+          ] | {include: .}')"
+
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          {
+            echo "## 部署目标"
+            echo
+            printf '%s' "$matrix" | jq -r '.include[] | "- \(.name)（\(.host)）"'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  package:
+    name: 构建 Linux 发布包
+    runs-on: ubuntu-latest
+    needs: resolve
+    outputs:
+      sha: ${{ steps.build.outputs.sha }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: 配置 Go 环境
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 运行单元测试
+        run: go test ./...
+
+      - name: 构建并打包
+        id: build
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          # 用实际检出的 HEAD 作为版本号，避免手动指定 ref 时 github.sha 与代码不一致。
+          GIT_SHA="$(git rev-parse HEAD)"
+          echo "sha=$GIT_SHA" >> "$GITHUB_OUTPUT"
+          RELEASE_VERSION="${GIT_SHA}-${RUN_NUMBER}"
+
+          rm -rf dist
+          mkdir -p dist/package/config dist/package/systemd
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o dist/package/proxy-svc ./cmd/proxy-svc
+          install -m 0644 build/linux/config/config.prod.yaml dist/package/config/config.prod.yaml
+          install -m 0644 build/linux/systemd/proxy-svc.service dist/package/systemd/proxy-svc.service
+          install -m 0600 build/linux/systemd/.env.example dist/package/systemd/.env.example
+          install -m 0644 build/linux/README.md dist/package/README.md
+          printf 'version=%s\ncommit=%s\nref=%s\nbuilt_at=%s\n' \
+            "$RELEASE_VERSION" "$GIT_SHA" "$GITHUB_REF_NAME" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+            > dist/package/RELEASE.build
+          echo "RELEASE_VERSION=$RELEASE_VERSION" >> "$GITHUB_ENV"
+
+      - name: 上传发布包目录
+        uses: actions/upload-artifact@v4
+        with:
+          name: proxy-svc-package
+          path: dist/package
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: 部署到 ${{ matrix.target.name }}（${{ matrix.target.host }}）
+    runs-on: ubuntu-latest
+    needs:
+      - resolve
+      - package
+    # 同一物理机串行部署，避免 all 与单机任务同时操作同一台机器。
+    concurrency:
+      group: proxy-svc-deploy-${{ matrix.target.host }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.resolve.outputs.matrix) }}
+    env:
+      TARGET_NAME: ${{ matrix.target.name }}
+      TARGET_HOST: ${{ matrix.target.host }}
+      SSH_USER: ${{ matrix.target.ssh_user || vars.PROXY_SVC_SSH_USER || 'deploy' }}
+      SSH_PORT: ${{ matrix.target.ssh_port || vars.PROXY_SVC_SSH_PORT || '22' }}
+      COMPANY_ID: ${{ matrix.target.company_id }}
+      HEALTH_URL: ${{ matrix.target.health_url || 'https://127.0.0.1:8843/apple/health' }}
+      DO_HEALTHCHECK: ${{ inputs.healthcheck && '1' || '0' }}
+      RELEASE_VERSION: ${{ needs.package.outputs.sha }}-${{ github.run_number }}
+      # 优先使用按机器隔离的 secret，未配置时回退到仓库级通用 secret。
+      SSH_KEY: ${{ secrets[format('PROXY_SVC_SSH_KEY_{0}', matrix.target.env_prefix)] || secrets.PROXY_SVC_SSH_KEY }}
+      KNOWN_HOSTS: ${{ secrets.PROXY_SVC_KNOWN_HOSTS }}
+      TLS_CA: ${{ secrets[format('PROXY_SVC_TLS_CA_{0}', matrix.target.env_prefix)] || secrets.PROXY_SVC_TLS_CA }}
+      TLS_CERT: ${{ secrets[format('PROXY_SVC_TLS_CERT_{0}', matrix.target.env_prefix)] || secrets.PROXY_SVC_TLS_CERT }}
+      TLS_KEY: ${{ secrets[format('PROXY_SVC_TLS_KEY_{0}', matrix.target.env_prefix)] || secrets.PROXY_SVC_TLS_KEY }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: 下载发布包
+        uses: actions/download-artifact@v4
+        with:
+          name: proxy-svc-package
+          path: dist/package
+
+      - name: 渲染目标机配置
+        run: |
+          set -euo pipefail
+          if [[ -n "$COMPANY_ID" ]]; then
+            sed -i -E "s/^([[:space:]]*companyId:[[:space:]]*).*/\1\"${COMPANY_ID}\"/" dist/package/config/config.prod.yaml
+          fi
+          grep -n 'companyId' dist/package/config/config.prod.yaml
+
+      - name: 注入目标机 mTLS 证书（可选）
+        run: |
+          set -euo pipefail
+          if [[ -n "$TLS_CA" && -n "$TLS_CERT" && -n "$TLS_KEY" ]]; then
+            mkdir -p dist/package/pki
+            printf '%s\n' "$TLS_CA" > dist/package/pki/ca.crt
+            printf '%s\n' "$TLS_CERT" > dist/package/pki/server.crt
+            printf '%s\n' "$TLS_KEY" > dist/package/pki/server.key
+            chmod 0644 dist/package/pki/ca.crt dist/package/pki/server.crt
+            chmod 0600 dist/package/pki/server.key
+            echo "已注入目标机专用证书"
+          elif [[ -n "$TLS_CA$TLS_CERT$TLS_KEY" ]]; then
+            echo "证书 secret 不完整：CA / CERT / KEY 必须同时配置" >&2
+            exit 1
+          else
+            echo "未配置证书 secret，远程安装脚本将保留物理机现有 pki 文件"
+          fi
+
+      - name: 生成目标机压缩包
+        run: |
+          set -euo pipefail
+          # 固定归档元数据，保证同一提交在不同机器上得到一致的包。
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+            -czf "dist/proxy-svc-${RELEASE_VERSION}.tar.gz" -C dist/package .
+          sha256sum "dist/proxy-svc-${RELEASE_VERSION}.tar.gz" > dist/package.sha256
+          cat dist/package.sha256
+
+      - name: 配置 SSH 凭据
+        run: |
+          set -euo pipefail
+          if [[ -z "$SSH_KEY" ]]; then
+            echo "缺少 SSH 私钥 secret：请配置 PROXY_SVC_SSH_KEY 或 PROXY_SVC_SSH_KEY_<机器名大写>" >&2
+            exit 1
+          fi
+          if [[ -z "$KNOWN_HOSTS" ]]; then
+            echo "缺少 PROXY_SVC_KNOWN_HOSTS secret：请用 ssh-keyscan -H <IP> 生成后写入" >&2
+            exit 1
+          fi
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
+          chmod 0600 ~/.ssh/id_ed25519
+          ssh-keygen -y -f ~/.ssh/id_ed25519 >/dev/null
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 0644 ~/.ssh/known_hosts
+
+      - name: 校验连接参数
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "非法 TARGET_HOST：$TARGET_HOST" >&2; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "非法 SSH_USER：$SSH_USER" >&2; exit 1; }
+          [[ "$SSH_PORT" =~ ^[0-9]+$ ]] || { echo "非法 SSH_PORT：$SSH_PORT" >&2; exit 1; }
+          (( 10#$SSH_PORT >= 1 && 10#$SSH_PORT <= 65535 )) || { echo "SSH_PORT 超出范围：$SSH_PORT" >&2; exit 1; }
+
+      - name: 上传并远程安装
+        run: |
+          set -euo pipefail
+          ARCHIVE="proxy-svc-${RELEASE_VERSION}.tar.gz"
+          INSTALLER="proxy-svc-install-${RELEASE_VERSION}.sh"
+          SCP_OPTS=(-P "$SSH_PORT" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes)
+          SSH_OPTS=(-p "$SSH_PORT" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o ConnectionAttempts=3 -o StrictHostKeyChecking=yes)
+
+          scp "${SCP_OPTS[@]}" "dist/${ARCHIVE}" "${SSH_USER}@${TARGET_HOST}:/tmp/${ARCHIVE}"
+          scp "${SCP_OPTS[@]}" deploy/install-proxy-svc.sh "${SSH_USER}@${TARGET_HOST}:/tmp/${INSTALLER}"
+          ssh "${SSH_OPTS[@]}" "${SSH_USER}@${TARGET_HOST}" \
+            "bash /tmp/${INSTALLER} '${RELEASE_VERSION}' '/tmp/${ARCHIVE}' '${COMPANY_ID}' '${DO_HEALTHCHECK}' '${HEALTH_URL}'"
+
+      - name: 写入部署摘要
+        if: always()
+        run: |
+          {
+            echo "### ${TARGET_NAME}（${TARGET_HOST}）"
+            echo
+            echo "- 版本：\`${RELEASE_VERSION}\`"
+            echo "- 公司 ID：${COMPANY_ID:-保留目标机现有配置}"
+            echo "- 健康检查：${DO_HEALTHCHECK}"
+            echo "- 包 SHA256：\`$(awk '{print $1}' dist/package.sha256 2>/dev/null || echo '<未生成>')\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -6,7 +6,7 @@
       "host": "34.220.98.141",
       "ssh_user": "ec2-user",
       "ssh_port": 22,
-      "company_id": "1",
+      "company_id": "5",
       "health_url": "https://127.0.0.1:8843/apple/health"
     }
   ]

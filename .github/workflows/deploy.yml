@@ -137,6 +137,8 @@ jobs:
         with:
           name: proxy-svc-package
           path: dist/package
+          # systemd/.env.example 是点开头文件，v4 默认不上传隐藏文件。
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 
@@ -179,6 +181,13 @@ jobs:
         with:
           name: proxy-svc-package
           path: dist/package
+
+      - name: 校验发布包完整性
+        run: |
+          set -euo pipefail
+          for f in proxy-svc config/config.prod.yaml systemd/proxy-svc.service systemd/.env.example; do
+            [[ -f "dist/package/$f" ]] || { echo "发布包缺少 $f（检查 upload-artifact 的 include-hidden-files）" >&2; exit 1; }
+          done
 
       - name: 渲染目标机配置
         run: |
@@ -230,6 +239,8 @@ jobs:
           printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_ed25519
           chmod 0600 ~/.ssh/id_ed25519
           ssh-keygen -y -f ~/.ssh/id_ed25519 >/dev/null
+          # 只输出公钥指纹，便于和物理机 ~/.ssh/authorized_keys 的指纹比对，不泄露私钥。
+          echo "部署密钥指纹：$(ssh-keygen -y -f ~/.ssh/id_ed25519 | ssh-keygen -lf - | awk '{print $2}')"
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 0644 ~/.ssh/known_hosts
 

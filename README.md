@@ -310,6 +310,61 @@ curl -vk https://公网IP:8843/apple/healthz      # 自签 CA，测试可加 -k
 | 中心报 `unknown key id` / 签名失败 | 主密钥不匹配或 task 未滚动重启 | 确认 `APPLE_AGENT_KEY_MASTER_KEY_ARN` 指向本次使用的 secret，滚动重启 task |
 | Linux 解压报 `LIBARCHIVE.xattr.*` / `._*` | macOS 打包带入扩展属性 | 用 `scripts/build-proxy-svc-package.sh` 重新打包（已关闭 xattr） |
 | `install: ... are the same file` | 解压目录等于安装目录 | 已修复 install.sh 的 `-ef` 判断；用最新发布包 |
+| Actions 报 `Permission denied (publickey)` / `scp: Connection closed` | Secret 里的私钥对应的公钥没装到 `ec2-user` 的 `authorized_keys`；或 Secret 填成了公钥、填错密钥、被 `_<ALIAS>` 覆盖、`.ssh` 权限不对 | 见下方「流水线 SSH 认证失败排查」 |
+| `WARNING: connection is not using a post-quantum key exchange algorithm` | 实例 OpenSSH 版本较老，与认证失败无关 | 可忽略；需要时再升级实例 OpenSSH |
+
+### 流水线 SSH 认证失败排查
+
+1. **确认本地私钥和指纹**。用你填进 `PROXY_SVC_SSH_KEY` 的那把私钥在本地执行：
+
+```bash
+ssh-keygen -y -f ~/.ssh/proxy_svc_deploy | ssh-keygen -lf -
+# 若填的是 Lightsail 下载的 PEM：ssh-keygen -y -f /path/to/lightsail-key.pem | ssh-keygen -lf -
+ssh-keygen -lf ~/.ssh/proxy_svc_deploy.pub   # 公钥指纹，应与上一条一致
+```
+
+   如果报 `No such file or directory`，先 `ls -la ~/.ssh` 找实际文件名（可能是连字符版本或 `.pem`，Lightsail PEM 通常在 `~/Downloads/`），换成实际路径；没生成过就按 2.1 重新生成并把私钥回填 GitHub Secret。workflow 的「配置 SSH 凭据」步骤也会打印 `部署密钥指纹：...`，三者应一致。若配了 `PROXY_SVC_SSH_KEY_CN_PROD_01`，它会**优先于**通用项，检查的应是这把。
+
+2. **确认实例上的登录用户和已授权公钥**。SSH 登不进去时，用 **Lightsail 控制台的「Connect via SSH」网页终端**登录实例，执行：
+
+```bash
+whoami                                   # 看网页终端实际登录的用户，通常是 ec2-user 或 ubuntu
+echo "$HOME"
+ls -ld "$HOME/.ssh" "$HOME/.ssh/authorized_keys"
+ssh-keygen -lf "$HOME/.ssh/authorized_keys"
+cat "$HOME/.ssh/authorized_keys"
+```
+
+   把最后打印的指纹与第 1 步对比。若不一致或没有该公钥，把本地 `cat ~/.ssh/proxy_svc_deploy.pub` 的**整行公钥**追加进去（不是私钥）。**下面三条命令在 Lightsail 网页终端里执行，不是在本地 Mac**；`echo` 里的 `~` 指实例上第 2 步 `whoami` 那个用户的 home：
+
+```bash
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+echo 'ssh-ed25519 AAAA... proxy-svc-deploy' >> ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys
+```
+
+   如果用的是 Lightsail 建实例时下载的 PEM，必须用创建**这台**实例时配对的那一把，不能拿另一台实例的 PEM。
+
+3. **修正权限**（网页终端执行，把用户换成第 2 步 `whoami` 的结果）：
+
+```bash
+chmod 700 /home/<用户>/.ssh
+chmod 600 /home/<用户>/.ssh/authorized_keys
+chown -R <用户>:<用户> /home/<用户>/.ssh
+```
+
+4. **本地直连测试**，通过后再重跑 workflow：
+
+```bash
+ssh -i ~/.ssh/proxy_svc_deploy ec2-user@34.220.98.141 true
+# 若仍失败，看详细过程：是否 Offering 了这把 key、服务端是否 Server accepts key
+ssh -vvv -i ~/.ssh/proxy_svc_deploy ec2-user@34.220.98.141 true 2>&1 \
+  | grep -E 'Offering public key|Server accepts key|Permission denied|Authentications that can continue'
+```
+
+   `Offering public key` 出现但没有 `Server accepts key`，就说明服务端 `authorized_keys` 里没有这把公钥，回到第 2 步。
+
+5. **核对用户名**。如果第 2 步 `whoami` 显示的是 `ubuntu` 而不是 `ec2-user`，把 `deploy/targets.json` 的 `ssh_user` 改成 `ubuntu` 再跑；Amazon Linux 通常是 `ec2-user`，Ubuntu 镜像是 `ubuntu`。
 
 ---
 

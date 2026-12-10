@@ -501,6 +501,20 @@ cat proxy-svc-pki/company-<ID>/server.key         # PROXY_SVC_TLS_KEY（权限 0
 
 若证书已经在物理机上且近期不轮换，**不要配置这三项 Secret**，流水线会保留原证书。`proxy-svc-pki/` 已被 `.gitignore` 忽略，不会误提交私钥。
 
+**如果本地 `build/linux/pki/` 下已有与目标机匹配的证书，可以直接用它们，不必重新生成**。先用 `openssl x509` 核对证书里的公司 ID 和 IP 是否就是目标机：
+
+```bash
+openssl x509 -in build/linux/pki/server.crt -noout -subject -ext subjectAltName
+# 应看到 CN=proxy-svc-company-<公司ID>、IP Address:<目标机IP>、URI:proxy-svc://company/<公司ID>
+
+# 然后把这三个文件的内容分别填入对应 Secret（推荐按机器隔离）
+cat build/linux/pki/ca.crt       # → PROXY_SVC_TLS_CA_CN_PROD_01
+cat build/linux/pki/server.crt   # → PROXY_SVC_TLS_CERT_CN_PROD_01
+cat build/linux/pki/server.key   # → PROXY_SVC_TLS_KEY_CN_PROD_01
+```
+
+注意：`build/` 和 `proxy-svc-pki/` 都已被 `.gitignore` 忽略，**这些证书文件不会随仓库上到 GitHub**，GitHub Actions runner 的 checkout 里看不到它们。所以本地目录里有证书 ≠ 流水线能拿到证书；必须通过上面的 Secret 注入。这样既能用现有证书，也不会把私钥提交进仓库。配置后日志里就不会再出现「发布包未携带证书，保留目标机现有 pki 文件」。
+
 #### 2.4 按机器隔离的私钥 `PROXY_SVC_SSH_KEY_<ALIAS>` 怎么生成（多台机器才需要）
 
 `<ALIAS>` 取 `targets.json` 里的 `name` 转大写、`-` 转 `_`；当前 `cn-prod-01` 对应 `CN_PROD_01`，即 `PROXY_SVC_SSH_KEY_CN_PROD_01`。给每台机器生成一把独立密钥：
@@ -571,4 +585,6 @@ Actions → **Deploy proxy-svc to physical machines** → Run workflow：
 - 首装时若目标机没有 `config.yaml` 且清单未填 `company_id`，脚本会拒绝安装默认的 `companyId: 1`；填好真实公司 ID 再跑。
 - 若清单填了 `company_id`，而目标机现有配置公司 ID 不一致，流水线会直接失败，不会跨公司部署。
 - `.env` 里的 `APPLE_AGENT_FILE_MASTER_KEY` 和 `data/` 密钥文件仍按第三节（Linux 物理机部署）手工初始化/写入，流水线不碰。
+- 日志 `[proxy-svc deploy] 发布包未携带证书，保留目标机现有 pki 文件` 是**正常提示，不是报错**：表示没配置 TLS Secret，脚本保留了物理机上已有的证书。若目标机证书正确可忽略；首装或轮换时按 2.3 把证书内容填进 Secret。
+- 证书身份要与 `targets.json` 的 `company_id` 一致：当前 `build/linux/pki/server.crt` 的 CN 是 `proxy-svc-company-5`、SAN 含 IP `34.220.98.141`。如果这台机器就是公司 5，`company_id` 应填 `"5"`；填 `"1"` 会与证书身份不一致，启动或 `put-key` 时会报 `machine identity mismatch`。
 - 需要手动回滚时在物理机执行：`sudo cp -p /opt/proxy-svc/proxy-svc.prev /opt/proxy-svc/proxy-svc && sudo systemctl restart proxy-svc`。

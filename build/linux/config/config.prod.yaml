@@ -9,7 +9,7 @@ logger:
 apple:
   agent:
     # 必填：本机唯一公司 ID，按物理机所属公司修改。
-    companyId: "1"
+    companyId: "5"
     port: ":8843"
     # 绝对路径：put-key / put-storekit-key 与 service 进程须指向同一文件。
     credentialFile: "/opt/proxy-svc/data/apple_credentials.json"

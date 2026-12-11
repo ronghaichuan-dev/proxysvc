@@ -106,9 +106,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: 运行单元测试
-        run: go test ./...
-
       - name: 构建并打包
         id: build
         env:

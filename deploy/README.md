@@ -255,7 +255,7 @@ Actions → **Deploy proxy-svc to physical machines** → Run workflow：
 ### 5. 流水线行为
 
 1. 校验 `targets.json` 与所有字段，生成部署矩阵；
-2. `go test ./...`，交叉编译 Linux x86-64 静态二进制并打包（**不携带仓库内的默认证书**，避免错公司证书上机）；
+2. 交叉编译 Linux x86-64 静态二进制并打包（**不携带仓库内的默认证书**，避免错公司证书上机）；流水线不运行单元测试；
 3. 每台机器按 `company_id` 渲染配置、按 secret 注入该机证书，重新打包；
 4. SSH 上传发布包和 `deploy/install-proxy-svc.sh`，远程执行：二进制先写 `.new` 再原子替换，旧版留作 `proxy-svc.prev`；已有 `config.yaml`、`.env`、`data/` **一律不覆盖**；安装 systemd unit → `daemon-reload` → `enable` → `restart`；
 5. 本机 `curl https://127.0.0.1:8843/apple/health` 重试 10 次（每次间隔 2 秒），失败恢复 `.prev` 并重启；

@@ -83,7 +83,77 @@ echo '{"key_id":"apple-agent-5-xxxx","secret":"..."}' | \
 - 写入前会依次校验：keyId 公司归属 → 本机证书身份 → 配置公司 ID，任一不符即拒绝落盘。
 ---
 
-## 三、Amazon Lightsail 放行 8843 端口
+## 三、加密与鉴权机制
+
+proxy-svc 与中心服务之间有三套彼此独立的安全机制：**本机文件加密**（落盘）、**HMAC 签名验签**（请求鉴权）、**mTLS**（传输加密）。三者用的密钥互不相同，不能混用。
+
+### 1. 两套密钥先分清
+
+| 密钥 | 存放位置 | 用途 | 谁持有 |
+|---|---|---|---|
+| `APPLE_AGENT_FILE_MASTER_KEY` | 物理机 `/etc/proxy-svc/.env` | **本机文件加解密**主密钥（32 字节 base64） | 只有物理机；不写 yaml、不进 GitHub Secret、流水线不碰 |
+| `rslytics/apple-agent-key-master` | AWS Secrets Manager | 中心侧生成/派生每个公司的 `keyId/secret`，secret 加密落库 | 只有中心服务按 ARN 拉取；物理机不持有 |
+
+前者保护**本机磁盘上的文件**，后者用于**中心发出请求时签名**。名字里都有 master key，但不是同一把，不能互相替代：丢了本机主密钥只影响文件解密，丢了中心主密钥只影响签名。
+
+### 2. 本机文件加密（AES-256-GCM）
+
+两个本机敏感文件在落盘时整体加密：
+
+- `credentialFile`（`/opt/proxy-svc/data/apple_credentials.json`）：Apple Ads / StoreKit / ASC 的 `account_info`（含 `private_key`）；
+- `keyFile`（`/opt/proxy-svc/data/apple_agent_keys.json`）：HMAC 的 `keyId/secret`（`active` 映射 + `secrets` 映射）。
+
+实现要点：
+
+- 算法：**AES-256-GCM**，主密钥取自环境变量 `APPLE_AGENT_FILE_MASTER_KEY`，必须 base64 解码后恰好 32 字节；
+- 信封格式：格式元信息保持明文，业务内容整体进 `data`，落盘文件形如：
+
+```json
+{
+  "version": 1,
+  "algorithm": "AES-256-GCM",
+  "data": "<base64(nonce || 密文 || GCM tag)>"
+}
+```
+
+- 每次写入都用 `crypto/rand` 生成新的随机 nonce（12 字节）前置在密文里，同一份明文两次写入结果不同；
+- 目录权限 `0700`、文件权限 `0600`；
+- **明文兼容**：未配置主密钥时以旧明文格式落盘并打印告警；主密钥配置错误（base64 非法或长度不为 32）直接报错拒绝启动，不会静默降级；启用加密后首次读取到旧明文文件会立即回写为密文；
+- 解密失败（密钥被换、文件损坏、tag 校验不过）会直接报错，不会返回半明文。
+
+> 也因此，主密钥是「一次性设置、长期保管」的：`put-key` 写入时用它加密，服务启动时用它解密。改动或丢失主密钥会导致两个文件无法解密，只能用同一把密钥重新写入凭证。
+
+### 3. HMAC 签名验签（中心 → proxy-svc）
+
+中心调用业务接口时不传 secret，只传签名；proxy-svc 用本机 secret 验签。secret 不随请求传输、不写 yaml。
+
+- **secret 下发**：中心按公司生成 `keyId`（形如 `apple-agent-<公司ID>-xxxxxxxx`）与 `secret`，由 `put-key` 写入本机 `apple_agent_keys.json`（受上述文件加密保护）；
+- **签名算法**：`HMAC-SHA256(secret, keyId + "\n" + timestamp + "\n" + nonce + "\n" + body)`，结果取十六进制；
+
+```text
+X-Apple-Remote-Key-Id:      apple-agent-5-xxxxxxxx
+X-Apple-Remote-Timestamp:   <Unix 秒>
+X-Apple-Remote-Nonce:       <随机串，防重放>
+X-Apple-Remote-Signature:   <HMAC-SHA256 十六进制>
+X-Apple-Remote-Company:     <公司 ID>
+```
+
+- **验签顺序**：按 `keyId` 从本机解析 secret（必须是该公司当前 active 的 key）→ 校验时间戳在 ±300 秒内 → 用 `hmac.Equal` 常量时间比较签名 → 记录 nonce，6 分钟内重复即拒绝。任一环节失败直接返回，请求不会进入 Apple 适配器；
+- 生产环境强制开启（`apple.agent.hmac.require=true`）；仅中心持有的 secret 泄露也无法跨公司使用，因为 `keyId` 带公司前缀且与本机 active key 绑定。
+
+### 4. mTLS 传输加密
+
+- proxy-svc 自身是 HTTPS 服务端（TLS 1.2+），不需要 nginx；中心带客户端证书访问；
+- 服务端用 `server.crt`/`server.key`，客户端证书必须由本机 `clientCAFile` 指定的 CA 签发；prod/docker 环境三项缺一即拒绝启动，不会降级为明文 HTTP；
+- `/apple/health` 探针允许不带证书；业务端点 `/apple/invoke` 强制要求已验证的客户端证书。
+
+### 5. 中心侧派生逻辑的边界
+
+本仓库只包含 **proxy-svc 侧**的解密、验签实现。中心如何用 `apple-agent-key-master` 派生各公司的 `keyId/secret`、如何加密落库，属于中心服务仓库的代码，不在此项目中；排查「中心报签名失败」时需要核对的是：中心使用的 ARN 指向本次的 secret、中心已滚动重启拿到最新权限，以及本机 active key 与中心使用的 `keyId` 一致。
+
+---
+
+## 四、Amazon Lightsail 放行 8843 端口
 
 proxy-svc 自身就是 HTTPS 服务端（`ListenAndServeTLS`，TLS 1.2+），不需要 nginx。外网直连需放行两层。
 
@@ -135,7 +205,7 @@ curl -vk https://公网IP:8843/apple/healthz      # 自签 CA，测试可加 -k
 
 ---
 
-## 四、常见故障排查
+## 五、常见故障排查
 
 | 现象 | 根因 | 处理 |
 |---|---|---|
@@ -152,7 +222,7 @@ curl -vk https://公网IP:8843/apple/healthz      # 自签 CA，测试可加 -k
 
 ---
 
-## 五、开发调试
+## 六、开发调试
 
 前台启动（Ctrl+C 走 SIGINT 优雅退出）：
 

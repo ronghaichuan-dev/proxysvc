@@ -225,7 +225,7 @@ aws lightsail open-instance-public-ports \
   --port-info fromPort=22,toPort=22,protocol=TCP
 ```
 
-- 业务端口 8843 按主 README 第三节「Amazon Lightsail 放行 8843 端口」放行给中心服务出口 IP；建议给实例绑定静态 IP，避免重建后 `targets.json` 的 `host` 失效。
+- 业务端口 8843 按主 README 第四节「Amazon Lightsail 放行 8843 端口」放行给中心服务出口 IP；建议给实例绑定静态 IP，避免重建后 `targets.json` 的 `host` 失效。
 - 免密 sudo：脚本用 `sudo -n` 执行 `install/cp/mv/rm/mkdir/chmod/systemctl`。镜像默认用户通常已自带免密 sudo；如需给其他用户配置，示例（按需收窄路径）：
 
 ```

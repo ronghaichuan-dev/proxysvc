@@ -165,7 +165,9 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	cloned := req.Clone(req.Context())
 	cloned.Header = req.Header.Clone()
 	cloned.Header.Set("Authorization", "Bearer "+token)
-	if isACLRequest(cloned.URL) {
+	// 本次修复：ACL 查询与携带预算订单的广告系列创建都按组织级上下文处理，
+	// 必须省略 X-AP-Context，否则 Apple 返回 403 FORBIDDEN "User does not have required permissions"。
+	if isACLRequest(cloned.URL) || isAppleAdsOrgContext(req.Context()) {
 		cloned.Header.Del("X-AP-Context")
 	} else {
 		adAccountID, resolveErr := t.resolveAdAccountID(req.Context(), token)

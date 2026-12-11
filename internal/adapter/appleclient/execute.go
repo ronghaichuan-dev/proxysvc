@@ -59,6 +59,11 @@ func (c *Client) doJSONRawOnce(ctx context.Context, accountInfo string, method, 
 	if platformQuery != "" {
 		fullURL += "?" + platformQuery
 	}
+	// 本次修复：创建广告系列携带预算订单（sharedBudgets）属于组织级操作，
+	// 按官方文档需省略 X-AP-Context；用请求内容判定并打标记，由鉴权 transport 决定 header。
+	if requestNeedsAppleAdsOrgContext(requestMethod, platformPath, requestBody) {
+		ctx = withAppleAdsOrgContext(ctx)
+	}
 
 	executor, _, err := c.newExecutor(ctx, accountInfo, path)
 	if err != nil {

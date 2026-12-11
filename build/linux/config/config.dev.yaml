@@ -14,9 +14,9 @@ apple:
     credentialFile: "./data/apple_credentials.json"
     keyFile: "./data/apple_agent_keys.json"
     hmac:
-      require: false
+      require: true
     tls:
       # 明文调试模式：三项留空，不走 mTLS。
-      certFile: ""
-      keyFile: ""
-      clientCAFile: ""
+      certFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/proxy-svc-pki/company-5/server.csr"
+      keyFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/proxy-svc-pki/company-5/server.key"
+      clientCAFile: "/Users/ronghaichuan/Documents/golang/GodHelp/proxy-svc/proxy-svc-pki/ca.key"
